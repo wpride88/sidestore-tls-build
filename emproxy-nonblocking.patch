@@ -1,0 +1,66 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -117,17 +117,16 @@
+         }
+     };
+ 
++    // Configure readiness once. A failed SO_RCVTIMEO on iOS must not spin
++    // the worker or prevent it from receiving its shutdown signal.
++    if let Err(e) = socket.set_nonblocking(true) {
++        log_msg(3, format!("Unable to configure nonblocking UDP: {:?}", e));
++        return Err(-4);
++    }
++
+     let join_handle = std::thread::spawn(move || {
+         let mut ready = false;
+-        loop {
+-            // Attempt to read from the UDP socket
+-            match socket.set_read_timeout(Some(std::time::Duration::from_millis(5))) {
+-                Ok(_) => {}
+-                Err(e) => {
+-                    log_msg(2, format!("Unable to set UDP timeout: {:?}\nRebinding to socket", e));
+-                    continue;
+-                }
+-            }
++        while let Err(std::sync::mpsc::TryRecvError::Empty) = rx.try_recv() {
+             let mut buf = [0_u8; 2048]; // we can use a small buffer because it will tell us if more is needed
+             match socket.recv_from(&mut buf) {
+                 Ok((size, endpoint)) => {
+@@ -189,30 +188,17 @@
+                     }
+                 }
+                 Err(e) => match e.kind() {
+-                    std::io::ErrorKind::WouldBlock => {}
+-                    std::io::ErrorKind::TimedOut => {}
++                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
++                        std::thread::sleep(std::time::Duration::from_millis(5));
++                    }
+                     _ => {
+-                        log_msg(3, format!("Error receiving: {}", e));
+-                        std::thread::sleep(std::time::Duration::from_millis(10));
+-                        continue;
++                        log_msg(3, format!("Error receiving UDP packet: {}", e));
++                        std::thread::sleep(std::time::Duration::from_millis(100));
+                     }
+                 },
+             }
+-            // Die if instructed or if the handle was destroyed
+-            match rx.try_recv() {
+-                Ok(_) => {
+-                    log_msg(1, "EMP instructed to die".to_string());
+-                    return;
+-                }
+-                Err(e) => match e {
+-                    std::sync::mpsc::TryRecvError::Empty => continue,
+-                    std::sync::mpsc::TryRecvError::Disconnected => {
+-                        log_msg(1, "Handle has been destroyed".to_string());
+-                        return;
+-                    }
+-                },
+-            }
+-        }
++        }
++        log_msg(1, "EMP worker stopped".to_string());
+     });
+ 
+     Ok(ProxyHandle {

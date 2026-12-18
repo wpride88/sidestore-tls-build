@@ -1,4 +1,4 @@
-name: Build SideStore with PR 1808 and TLS recovery
+name: Build SideStore with PR 1808, TLS recovery and EMProxy fix
 
 on:
   push:
@@ -42,6 +42,37 @@ jobs:
         with:
           xcode-version: "26.2"
 
+      - name: Build patched EMProxy for iOS
+        shell: bash
+        run: |
+          git init em_proxy
+          git -C em_proxy fetch --depth 1 https://github.com/SideStore/em_proxy.git 6e117e140ca7cff4ff106bdefa18147552a0e592
+          git -C em_proxy checkout --detach FETCH_HEAD
+          git -C em_proxy apply --check ../emproxy-nonblocking.patch
+          git -C em_proxy apply ../emproxy-nonblocking.patch
+          git -C em_proxy diff --check
+          rustup target add aarch64-apple-ios
+          cd em_proxy
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build --locked --release --target aarch64-apple-ios
+          FRAMEWORK="$GITHUB_WORKSPACE/source/Dependencies/minimuxer/EMProxy.xcframework"
+          xcodebuild -create-xcframework \
+            -library target/aarch64-apple-ios/release/libem_proxy.a -headers include \
+            -output "$FRAMEWORK"
+          test -s "$FRAMEWORK/Info.plist"
+          cd "$GITHUB_WORKSPACE/source/Dependencies/minimuxer"
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import re
+
+          manifest = Path("Package.swift")
+          text = manifest.read_text()
+          old = re.compile(r'            url: "https://github.com/SideStore/em_proxy/[^"\n]+",\n            checksum: "[a-f0-9]+"')
+          text, count = old.subn('            path: "EMProxy.xcframework"', text)
+          if count != 1:
+              raise SystemExit("Expected one upstream EMProxy binary target")
+          manifest.write_text(text)
+          PYTHON
+
       - name: Install the pinned ldid executable
         run: |
           mkdir -p "$RUNNER_TEMP/sidestore-tools"
@@ -54,13 +85,13 @@ jobs:
       - name: Build unsigned IPA
         working-directory: source
         env:
-          MARKETING_VERSION: 0.7.0-1808.2
+          MARKETING_VERSION: 0.7.0-1808.3
         run: python3 scripts/ci/workflow.py build
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: SideStore-0.7.0-1808.2
+          name: SideStore-0.7.0-1808.3
           path: source/SideStore.ipa
           if-no-files-found: error
           retention-days: 7
