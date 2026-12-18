@@ -1,0 +1,54 @@
+--- a/Sources/Services/NetworkObserverService.swift
++++ b/Sources/Services/NetworkObserverService.swift
+@@ -117,30 +117,31 @@
+                     
+                     """)
+ 
+-                    let overrideIp = await manager.overridePeerIp
+-                    let isOverridden = !(overrideIp ?? "").isEmpty
+-
+-                    let effectiveIp = await isOverridden
+-                            ? (manager.isOverridePeerIpReachable ? overrideIp : nil)            // when override active, we don't question user intent
+-                            : (manager.isDerivedPeerIpReachable ? manager.derivedPeerIp : nil)  // only if not overriden, we try to use auto discovered
+-                    let effectivePeer = isOverridden ? "overridePeer" : "derivedPeerIp"
+-
+-                    if let peer = effectiveIp {
+-                        verboseLog("[minimuxer] [net] update device IP with effective tunnel peer: '\(effectivePeer)'")
+-                        await self.endpoint.update(peer)
+-                        self.proxyServer.notifyDeviceAttached(tunnelPeerIp: peer)
+-                    } else {
+-                        verboseLog("[minimuxer] [net] peer not available for \(info.name)")
+-                        await self.endpoint.clear()
+-                        self.proxyServer.notifyDeviceDetached()
+-                    }
+-
++                }
++
++                let overrideIp = await manager.overridePeerIp
++                let effectiveIP: String?
++                if let overrideIp, !overrideIp.isEmpty {
++                    // On a locked device the tunnel can answer TCP before iOS reports its IPv4 details.
++                    let tunnelAvailable = await manager.vpnIface != nil || isUTunAvailable
++                    let peerReachable = await manager.isOverridePeerIpReachable
++                    effectiveIP = tunnelAvailable && peerReachable ? overrideIp : nil
++                } else if await manager.vpnIface != nil, await manager.isDerivedPeerIpReachable {
++                    effectiveIP = await manager.derivedPeerIp
+                 } else {
+-                    verboseLog("[minimuxer] [net] no local VPN interface detected")
++                    effectiveIP = nil
++                }
++
++                if let peer = effectiveIP {
++                    verboseLog("[minimuxer] [net] using reachable local VPN peer: '\(peer)'")
++                    await self.endpoint.update(peer)
++                    self.proxyServer.notifyDeviceAttached(tunnelPeerIp: peer)
++                } else {
++                    verboseLog("[minimuxer] [net] no reachable local VPN peer")
+                     await self.endpoint.clear()
+                     self.proxyServer.notifyDeviceDetached()
+                 }
+-            
++
+             case .remoteServer:
+                 let isReachable = await manager.isRemoteServerIpReachable
+                 if let remoteIp = await manager.remoteServerIp {

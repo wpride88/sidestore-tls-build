@@ -1,0 +1,89 @@
+--- a/DeviceGateway/idevice/IdeviceGateway.swift
++++ b/DeviceGateway/idevice/IdeviceGateway.swift
+@@ -34,6 +34,8 @@
+ }
+ 
+ public final class IdeviceGateway: BaseDeviceGateway, DeviceGatewayAPI {
++    private let profileInstallQueue = DispatchQueue(label: "sidestore.profile-install")
++
+     public static let shared = IdeviceGateway()
+     var lastError: Error? = nil
+ 
+@@ -777,6 +779,46 @@
+                     debugLog("[IdeviceGateway] installProvisioningProfile() misagent_install succeeded")
+                 }
+             }
++        }
++    }
++
++    private func hasInstalledProfile(_ profile: Data) throws -> Bool {
++        try performWithTcpService(
++            connect: misagent_connect,
++            cleanup: misagent_client_free,
++            serviceName: "misagent"
++        ) { client in
++            var profiles: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?
++            var lengths: UnsafeMutablePointer<Int>?
++            var count = 0
++            if let error = misagent_copy_all(client, &profiles, &lengths, &count) {
++                defer { safeFreeError(error) }
++                throw IdeviceGatewayError(.serviceError, reason: getErrorMessage(from: error))
++            }
++            guard let profiles, let lengths else { return false }
++            defer { misagent_free_profiles(profiles, lengths, count) }
++            return (0..<count).contains { index in
++                guard let bytes = profiles[index], lengths[index] == profile.count else { return false }
++                return Data(bytes: bytes, count: lengths[index]) == profile
++            }
++        }
++    }
++
++    private func syncInstallProfileWithHeartbeat(_ profile: Data) throws {
++        try performWithTcpService(
++            connect: heartbeat_connect,
++            cleanup: heartbeat_client_free,
++            serviceName: "heartbeat"
++        ) { client in
++            var interval: UInt64 = 0
++            let receiveError = heartbeat_get_marco(client, 2, &interval)
++            if let receiveError {
++                safeFreeError(receiveError)
++            } else if let sendError = heartbeat_send_polo(client) {
++                safeFreeError(sendError)
++            }
++            // Keep the paired heartbeat connection open while misagent writes the profile.
++            try syncInstallProvisioningProfile(profile: profile)
+         }
+     }
+ 
+@@ -2288,8 +2330,28 @@
+     }
+ 
+     public func installProvisioningProfile(profile: Data) async throws {
+-        try await withFFIDispatch {
+-            try self.syncInstallProvisioningProfile(profile: profile)
++        let usesLockdown = pairingFileType == .lockdown
++        let queue = usesLockdown ? profileInstallQueue : .global()
++        do {
++            try await withFFIDispatch(on: queue) {
++                try self.syncInstallProvisioningProfile(profile: profile)
++            }
++        } catch let error as IdeviceGatewayError where usesLockdown && error.reason.contains("UnexpectedEof") {
++            let alreadyInstalled = try? await withFFIDispatch(on: queue) {
++                try self.hasInstalledProfile(profile)
++            }
++            if alreadyInstalled == true { return }
++
++            debugLog("[IdeviceGateway] Retrying profile installation over a fresh paired connection")
++            try await Task.sleep(nanoseconds: 350_000_000)
++            try await withFFIDispatch(on: queue) {
++                do {
++                    try self.syncInstallProfileWithHeartbeat(profile)
++                } catch {
++                    // An EOF is only a success if misagent can read back the exact profile.
++                    guard (try? self.hasInstalledProfile(profile)) == true else { throw error }
++                }
++            }
+         }
+     }
+ 

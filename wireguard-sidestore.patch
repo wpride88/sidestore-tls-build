@@ -1,0 +1,30 @@
+--- a/SideStore/Core/Operations/StandaloneOperations/BackgroundRefreshAppsOperation.swift
++++ b/SideStore/Core/Operations/StandaloneOperations/BackgroundRefreshAppsOperation.swift
+@@ -8,6 +8,7 @@
+ 
+ @preconcurrency import UIKit
+ import CoreData
++import Minimuxer
+ 
+ 
+ private extension CFNotificationName {
+@@ -66,6 +67,19 @@
+ 
+         if UserDefaults.standard.enableEMPforWireguard {
+             try await startEMProxy()
++            // The initial endpoint scan runs before EMProxy completes the handshake.
++            await minimuxer.network.refreshEndpoint()
++            for _ in 0..<2 {
++                switch await isMinimuxerReady() {
++                case .failure(.noDevice), .failure(.invalidVPN):
++                    try await Task.sleep(nanoseconds: 500_000_000)
++                    await minimuxer.network.refreshEndpoint()
++                    continue
++                default:
++                    break
++                }
++                break
++            }
+         }
+         
+         defer {

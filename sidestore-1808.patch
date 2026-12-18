@@ -1,0 +1,69 @@
+diff --git a/AltStore/AppDelegate.swift b/AltStore/AppDelegate.swift
+index eb41f3e35f..ebab41f28d 100644
+--- a/AltStore/AppDelegate.swift
++++ b/AltStore/AppDelegate.swift
+@@ -471,9 +471,16 @@ extension AppDelegate
+         
+         guard UserDefaults.standard.isBackgroundRefreshEnabled else { return }
+         
++        // Keep `context` alive until the refresh finishes; see IntentHandler.refreshApps(intent:).
+         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
+-        let installedApps = InstalledApp.fetchAppsForBackgroundRefresh(in: context)
+-        _ = try? AppManager.shared.backgroundRefresh(installedApps, completionHandler: refreshAppsCompletionHandler)
++        var installedApps: [InstalledApp] = []
++        context.performAndWait {
++            installedApps = InstalledApp.fetchAppsForBackgroundRefresh(in: context)
++        }
++        _ = try? AppManager.shared.backgroundRefresh(installedApps) { (result) in
++            withExtendedLifetime(context) {}
++            refreshAppsCompletionHandler(result)
++        }
+     }
+ }
+ 
+diff --git a/AltStore/Intents/Legacy/IntentHandler.swift b/AltStore/Intents/Legacy/IntentHandler.swift
+index 581756fe64..39afe83968 100644
+--- a/AltStore/Intents/Legacy/IntentHandler.swift
++++ b/AltStore/Intents/Legacy/IntentHandler.swift
+@@ -121,10 +121,19 @@ private extension IntentHandler
+     
+     func refreshApps(intent: RefreshAllIntent)
+     {
+-        
++        // NSManagedObjects don't retain their context. If `context` is deallocated when this
++        // method returns, the fetched InstalledApps lose their backing store and every
++        // property (e.g. bundleIdentifier) reads as empty, so the refresh fails with
++        // "Could not locate signing certificate for ''". Keep the context alive until the
++        // refresh finishes by capturing it in the completion handler.
+         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
+-        let installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
++        var installedApps: [InstalledApp] = []
++        context.performAndWait {
++            installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
++        }
+         let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false) { (result) in
++            withExtendedLifetime(context) {}
++
+             do
+             {
+                 let results = try result.get()
+@@ -136,12 +145,17 @@ private extension IntentHandler
+                 }
+                 
+                 self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
+-                UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
++                // This completion handler runs on a Swift concurrency thread; UIKit must be called on main.
++                DispatchQueue.main.async {
++                    UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
++                }
+             }
+             catch OperationError.noInstalledApps
+             {
+                 self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
+-                UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
++                DispatchQueue.main.async {
++                    UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
++                }
+             }
+             catch let error as NSError
+             {

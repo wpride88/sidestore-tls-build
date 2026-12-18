@@ -1,0 +1,74 @@
+name: Build SideStore with PR 1808 and TLS recovery
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the official 0.7.0-alpha source and apply PR 1808
+        shell: bash
+        run: |
+          git init source
+          git -C source remote add origin https://github.com/SideStore/SideStore.git
+          git -C source fetch --depth 1 origin 6032424a0e56c1c319762e786099bdd9186a238b
+          git -C source checkout --detach FETCH_HEAD
+          git -C source apply --check ../sidestore-1808.patch
+          git -C source apply ../sidestore-1808.patch
+          git -C source apply --check ../wireguard-sidestore.patch
+          git -C source apply ../wireguard-sidestore.patch
+          git -C source diff --check
+          git -C source diff --stat
+          git -C source submodule update --init --recursive
+          git -C source/Dependencies/minimuxer apply --check ../../../wireguard-minimuxer.patch
+          git -C source/Dependencies/minimuxer apply ../../../wireguard-minimuxer.patch
+          git -C source/Dependencies/minimuxer apply --check ../../../tls-minimuxer.patch
+          git -C source/Dependencies/minimuxer apply ../../../tls-minimuxer.patch
+          git -C source/Dependencies/minimuxer diff --check
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: "26.2"
+
+      - name: Install the pinned ldid executable
+        run: |
+          mkdir -p "$RUNNER_TEMP/sidestore-tools"
+          cd "$RUNNER_TEMP/sidestore-tools"
+          curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64
+          printf '%s  ldid\n' 99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df | shasum -a 256 -c -
+          chmod 0755 ldid
+          printf '%s\n' "$PWD" >> "$GITHUB_PATH"
+
+      - name: Build unsigned IPA
+        working-directory: source
+        env:
+          MARKETING_VERSION: 0.7.0-1808.2
+        run: python3 scripts/ci/workflow.py build
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SideStore-0.7.0-1808.2
+          path: source/SideStore.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: source/build/logs/build.log
+          retention-days: 7
