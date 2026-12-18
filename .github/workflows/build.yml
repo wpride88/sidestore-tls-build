@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -46,8 +46,8 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/sidestore-tools"
           cd "$RUNNER_TEMP/sidestore-tools"
-          curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_arm64
-          printf '%s  ldid\n' 99b8c3052c188184e259b9c512f8ceb7c40ca89e44c99bb96b38c4bd635ff4df | shasum -a 256 -c -
+          curl -fsSL --retry 3 -o ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/ldid_macosx_x86_64
+          printf '%s  ldid\n' d15baf446b7908b202210f3d852e8ba794c6fba4d7f83fe55f9db89b2a2ff9f6 | shasum -a 256 -c -
           chmod 0755 ldid
           printf '%s\n' "$PWD" >> "$GITHUB_PATH"
 
