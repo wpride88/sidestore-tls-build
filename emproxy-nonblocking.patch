@@ -1,17 +1,38 @@
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -117,17 +117,16 @@
-         }
+@@ -61,6 +61,12 @@
      };
+ }
  
-+    // Configure readiness once. A failed SO_RCVTIMEO on iOS must not spin
-+    // the worker or prevent it from receiving its shutdown signal.
-+    if let Err(e) = socket.set_nonblocking(true) {
-+        log_msg(3, format!("Unable to configure nonblocking UDP: {:?}", e));
-+        return Err(-4);
-+    }
++fn bind_proxy_socket(bind_addr: SocketAddrV4) -> std::io::Result<std::net::UdpSocket> {
++    let socket = std::net::UdpSocket::bind(bind_addr)?;
++    socket.set_nonblocking(true)?;
++    Ok(socket)
++}
 +
+ pub fn start_loopback(bind_addr: SocketAddrV4) -> Result<ProxyHandle, c_int> {
+     // Create the handle
+     let (tx, rx) = channel();
+@@ -108,28 +114,31 @@
+         None,
+     );
+ 
+-    // Synchronously bind socket before returning to caller
+-    let socket = match std::net::UdpSocket::bind(bind_addr) {
+-        Ok(s) => s,
+-        Err(e) => {
+-            log_msg(3, format!("EMP socket bind error: {:?}", e));
+-            return Err(-4);
+-        }
+-    };
++    // Surface initial bind errors synchronously.
++    let initial_socket = bind_proxy_socket(bind_addr).map_err(|e| {
++        log_msg(3, format!("EMP socket setup failed: {:?}", e));
++        -4
++    })?;
+ 
      let join_handle = std::thread::spawn(move || {
++        let mut socket = Some(initial_socket);
          let mut ready = false;
 -        loop {
 -            // Attempt to read from the UDP socket
@@ -20,13 +41,55 @@
 -                Err(e) => {
 -                    log_msg(2, format!("Unable to set UDP timeout: {:?}\nRebinding to socket", e));
 -                    continue;
--                }
--            }
 +        while let Err(std::sync::mpsc::TryRecvError::Empty) = rx.try_recv() {
++            let Some(active_socket) = socket.as_ref() else {
++                match bind_proxy_socket(bind_addr) {
++                    Ok(rebound) => {
++                        socket = Some(rebound);
++                        log_msg(1, "EMP reopened the UDP socket".to_string());
++                    }
++                    Err(e) => {
++                        log_msg(2, format!("Unable to reopen UDP socket: {:?}", e));
++                        std::thread::sleep(std::time::Duration::from_millis(250));
++                    }
+                 }
+-            }
++                continue;
++            };
              let mut buf = [0_u8; 2048]; // we can use a small buffer because it will tell us if more is needed
-             match socket.recv_from(&mut buf) {
+-            match socket.recv_from(&mut buf) {
++            match active_socket.recv_from(&mut buf) {
                  Ok((size, endpoint)) => {
-@@ -189,30 +188,17 @@
+                     // Parse it with boringtun
+                     let mut unencrypted_buf = [0; 2176];
+@@ -148,7 +157,7 @@
+                             log_msg(2, format!("Decapsulation error: {:?}", e));
+                         }
+                         boringtun::noise::TunnResult::WriteToNetwork(b) => {
+-                            if let Err(e) = socket.send_to(b, endpoint) {
++                            if let Err(e) = active_socket.send_to(b, endpoint) {
+                                 log_msg(3, format!("Error sending UDP packet: {:?}", e));
+                             }
+                             loop {
+@@ -156,7 +165,7 @@
+                                     tun.decapsulate(Some(endpoint.ip()), &[], &mut unencrypted_buf);
+                                 match p {
+                                     boringtun::noise::TunnResult::WriteToNetwork(b) => {
+-                                        if let Err(e) = socket.send_to(b, endpoint) {
++                                        if let Err(e) = active_socket.send_to(b, endpoint) {
+                                             log_msg(3, format!("Error sending UDP packet: {:?}", e));
+                                         }
+                                     }
+@@ -174,7 +183,7 @@
+                             let mut buf = [0_u8; 2048];
+                             match tun.encapsulate(b, &mut buf) {
+                                 boringtun::noise::TunnResult::WriteToNetwork(b) => {
+-                                    if let Err(e) = socket.send_to(b, endpoint) {
++                                    if let Err(e) = active_socket.send_to(b, endpoint) {
+                                         log_msg(3, format!("Error sending UDP packet: {:?}", e));
+                                     }
+                                 }
+@@ -189,30 +198,22 @@
                      }
                  }
                  Err(e) => match e.kind() {
@@ -34,6 +97,11 @@
 -                    std::io::ErrorKind::TimedOut => {}
 +                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
 +                        std::thread::sleep(std::time::Duration::from_millis(5));
++                    }
++                    std::io::ErrorKind::NotConnected => {
++                        // iOS can leave an existing socket defunct after suspension.
++                        drop(socket.take());
++                        std::thread::sleep(std::time::Duration::from_millis(100));
 +                    }
                      _ => {
 -                        log_msg(3, format!("Error receiving: {}", e));

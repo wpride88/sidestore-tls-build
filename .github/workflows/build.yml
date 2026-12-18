@@ -85,13 +85,13 @@ jobs:
       - name: Build unsigned IPA
         working-directory: source
         env:
-          MARKETING_VERSION: 0.7.0-1808.3
+          MARKETING_VERSION: 0.7.0-1808.4
         run: python3 scripts/ci/workflow.py build
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: SideStore-0.7.0-1808.3
+          name: SideStore-0.7.0-1808.4
           path: source/SideStore.ipa
           if-no-files-found: error
           retention-days: 7
